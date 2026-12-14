@@ -35,7 +35,7 @@ deploy:
     runs-on: ubuntu-latest
     steps:     
       - name: ServiceNow Change
-        uses: ServiceNow/servicenow-devops-change@v6.1.0
+        uses: ServiceNow/servicenow-devops-change@v7.2.0
         id: create
         with:
           devops-integration-token: ${{ secrets.SN_DEVOPS_INTEGRATION_TOKEN }}
@@ -62,7 +62,7 @@ deploy:
     runs-on: ubuntu-latest
     steps:     
       - name: ServiceNow Change
-        uses: ServiceNow/servicenow-devops-change@v6.1.0
+        uses: ServiceNow/servicenow-devops-change@v7.2.0
         with:
           devops-integration-user-name: ${{ secrets.SN_DEVOPS_USER }}
           devops-integration-user-password: ${{ secrets.SN_DEVOPS_PASSWORD }}
@@ -146,6 +146,13 @@ This change request number is provided as output upon successful creation of the
 
 This change request sys id is provided as output upon successful creation of the change.
 
+### `abort-reason`
+
+Only set when the action fails. One of:
+
+- `timeout` - the action gave up waiting: `changeCreationTimeOut` expired, the `abortOnChangeStepTimeout` polling timeout expired, or the create request itself timed out at the HTTP layer.
+- `servicenow-error` - any other failure: an API error response, invalid credentials/instance URL, a rejected/cancelled change, a change that reached a failed/error state, or malformed input.
+
 # Notices
 
 ## Support Model
@@ -181,7 +188,7 @@ jobs:
       HTTPS_PROXY: ${{ secrets.HTTPS_PROXY_URL }}
     steps:
       - name: ServiceNow Change Approval
-        uses: ServiceNow/servicenow-devops-change@v6.x
+        uses: ServiceNow/servicenow-devops-change@v7.2.0
         with:
           devops-integration-token: ${{ secrets.SN_DEVOPS_INTEGRATION_TOKEN }}
           instance-url: ${{ secrets.SN_INSTANCE_URL }}

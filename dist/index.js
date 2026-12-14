@@ -6101,6 +6101,17 @@ var hasOwn = __nccwpck_require__(4076);
 var populate = __nccwpck_require__(1835);
 
 /**
+ * Escape CR and LF, so a value can not break out of its header line to inject
+ * headers or smuggle additional parts.
+ *
+ * @param {string} str - the value to escape
+ * @returns {string} the escaped value
+ */
+function escapeLineBreaks(str) {
+  return String(str).replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+}
+
+/**
  * Escape CR, LF, and `"` in a multipart `name`/`filename` parameter, so a field
  * name or filename can not break out of its header line to inject headers or
  * smuggle additional parts. Matches the WHATWG HTML multipart/form-data encoding.
@@ -6109,7 +6120,7 @@ var populate = __nccwpck_require__(1835);
  * @returns {string} the escaped value
  */
 function escapeHeaderParam(str) {
-  return String(str).replace(/\r/g, '%0D').replace(/\n/g, '%0A').replace(/"/g, '%22');
+  return escapeLineBreaks(str).replace(/"/g, '%22');
 }
 
 /**
@@ -6304,7 +6315,8 @@ FormData.prototype._multiPartHeader = function (field, value, options) {
 
       // add non-empty headers.
       if (header.length) {
-        contents += prop + ': ' + header.join('; ') + FormData.LINE_BREAK;
+        // escape the joined line, so CR/LF from any source (`contentType`, an http response, `header` objects) can't inject headers or smuggle parts
+        contents += escapeLineBreaks(prop + ': ' + header.join('; ')) + FormData.LINE_BREAK;
       }
     }
   }
@@ -30653,11 +30665,52 @@ module.exports = {
 
 /***/ }),
 
+/***/ 756:
+/***/ ((module) => {
+
+/**
+ * The two buckets the `abort-reason` output can report.
+ *
+ * TIMEOUT   - the action gave up waiting: changeCreationTimeOut expired
+ *             while the change had not yet been observed, the step polling
+ *             `timeout` expired (abortOnChangeStepTimeout), or the initial
+ *             create request itself timed out at the HTTP layer.
+ * SERVICENOW_ERROR - anything else that ends the action: a ServiceNow API
+ *             error response (4xx/5xx), invalid credentials/instance URL, a
+ *             rejected/cancelled change, a change that reached a
+ *             failed/error state, or malformed input. This is the catch-all
+ *             "not a timeout" bucket, not a guarantee the fault is on
+ *             ServiceNow's side.
+ */
+const ABORT_REASON = Object.freeze({
+  TIMEOUT: 'timeout',
+  SERVICENOW_ERROR: 'servicenow-error'
+});
+
+/**
+ * Creates an Error tagged with `.reason`, one of the ABORT_REASON values, so
+ * it survives being thrown/caught across the create -> poll call chain.
+ * Defaults to SERVICENOW_ERROR since that's the outcome for the large
+ * majority of throw sites - callers on a timeout path pass
+ * ABORT_REASON.TIMEOUT explicitly.
+ */
+function createTaggedError(message, reason = ABORT_REASON.SERVICENOW_ERROR) {
+  const error = new Error(message);
+  error.reason = reason;
+  return error;
+}
+
+module.exports = { ABORT_REASON, createTaggedError };
+
+
+/***/ }),
+
 /***/ 18:
 /***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
 
 const core = __nccwpck_require__(7484);
 const axios = __nccwpck_require__(7269);
+const { ABORT_REASON, createTaggedError } = __nccwpck_require__(756);
 const { HttpsProxyAgent } = __nccwpck_require__(3669);
 
 function createHttpClient() {
@@ -30697,7 +30750,7 @@ async function createChange({
         changeRequestDetails = JSON.parse(changeRequestDetailsStr);
     } catch (e) {
         displayErrorMsg(`[ServiceNow DevOps] Error occured with message ${e}`);
-        throw new Error("Failed parsing changeRequestDetails");
+        throw createTaggedError("Failed parsing changeRequestDetails", ABORT_REASON.SERVICENOW_ERROR);
     }
 
     try {
@@ -30705,14 +30758,14 @@ async function createChange({
             deploymentGateDetails = JSON.parse(deploymentGateStr);
     } catch (e) {
         displayErrorMsg(`[ServiceNow DevOps] Error occured with message ${e}`);
-        throw new Error("Failed parsing deploymentGateDetails");
+        throw createTaggedError("Failed parsing deploymentGateDetails", ABORT_REASON.SERVICENOW_ERROR);
     }
 
     try {
         githubContext = JSON.parse(githubContextStr);
     } catch (e) {
         displayErrorMsg(`[ServiceNow DevOps] Error occured with message ${e}`);
-        throw new Error("Exception parsing github context");
+        throw createTaggedError("Exception parsing github context", ABORT_REASON.SERVICENOW_ERROR);
     }
 
     try {
@@ -30733,11 +30786,11 @@ async function createChange({
         }
     } catch (err) {
         console.log(`[ServiceNow DevOps] Error occured with message ${err}`);
-        throw new Error("Exception preparing payload");
+        throw createTaggedError("Exception preparing payload", ABORT_REASON.SERVICENOW_ERROR);
     }
 
     if (token === '' && username === '' && passwd === '') {
-        throw new Error('Either secret token or integration username, password is needed for integration user authentication');
+        throw createTaggedError('Either secret token or integration username, password is needed for integration user authentication', ABORT_REASON.SERVICENOW_ERROR);
     }
     else if (token !== '') {
         postendpoint = `${instanceUrl}/api/sn_devops/v2/devops/orchestration/changeControl?toolId=${toolId}&toolType=github_server`;
@@ -30761,7 +30814,7 @@ async function createChange({
         httpHeaders = { headers: defaultHeadersForBasicAuth };
     }
     else {
-        throw new Error('For Basic Auth, Username and Password is mandatory for integration user authentication');
+        throw createTaggedError('For Basic Auth, Username and Password is mandatory for integration user authentication', ABORT_REASON.SERVICENOW_ERROR);
     }
     core.debug("[ServiceNow DevOps] Sending Request for Create Change, Request Header :" + JSON.stringify(httpHeaders) + ", Payload :" + JSON.stringify(payload) + "\n");
     try {
@@ -30770,27 +30823,27 @@ async function createChange({
         core.debug("[ServiceNow DevOps] Detailed error information:"+ JSON.stringify(err, null, 2));
         displayErrorMsg(`[ServiceNow DevOps] Error occurred with create change call  - Code: ${err.code}, Message: ${err.message}`);
         if (err.code === 'ECONNABORTED') {
-            throw new Error(`change creation timeout after ${err.config.timeout}s`);
+            throw createTaggedError(`change creation timeout after ${err.config.timeout}s`, ABORT_REASON.TIMEOUT);
         }
 
         if (err.message.includes('ECONNREFUSED') || err.message.includes('ENOTFOUND')) {
-            throw new Error('Invalid ServiceNow Instance URL. Please correct the URL and try again.');
+            throw createTaggedError('Invalid ServiceNow Instance URL. Please correct the URL and try again.', ABORT_REASON.SERVICENOW_ERROR);
         }
 
         if (err.message.includes('401')) {
-            throw new Error('Invalid Credentials. Please correct the credentials and try again.');
+            throw createTaggedError('Invalid Credentials. Please correct the credentials and try again.', ABORT_REASON.SERVICENOW_ERROR);
         }
 
         if (err.message.includes('405')) {
-            throw new Error('Response Code from ServiceNow is 405. Please correct ServiceNow logs for more details.');
+            throw createTaggedError('Response Code from ServiceNow is 405. Please correct ServiceNow logs for more details.', ABORT_REASON.SERVICENOW_ERROR);
         }
 
         if (!err.response) {
-            throw new Error('No response from ServiceNow. Please check ServiceNow logs for more details.');
+            throw createTaggedError('No response from ServiceNow. Please check ServiceNow logs for more details.', ABORT_REASON.SERVICENOW_ERROR);
         }
 
         if (err.response.status == 500) {
-            throw new Error('Response Code from ServiceNow is 500. Please check ServiceNow logs for more details.')
+            throw createTaggedError('Response Code from ServiceNow is 500. Please check ServiceNow logs for more details.', ABORT_REASON.SERVICENOW_ERROR)
         }
 
         if (err.response.status == 400) {
@@ -30812,7 +30865,7 @@ async function createChange({
                 }
             }
 
-            throw new Error(errMsg);
+            throw createTaggedError(errMsg, ABORT_REASON.SERVICENOW_ERROR);
         }
     }
     return response
@@ -30833,6 +30886,7 @@ module.exports = { createChange };
 
 const core = __nccwpck_require__(7484);
 const axios = __nccwpck_require__(7269);
+const { ABORT_REASON } = __nccwpck_require__(756);
 const { HttpsProxyAgent } = __nccwpck_require__(3669);
 
 function createHttpClient() {
@@ -30918,7 +30972,7 @@ async function doFetch({
       let responseData = err.response.data;
       if (responseData && responseData.result && responseData.result.errorMessage) {//Other technical error messages
         let errMsg = responseData.result.errorMessage;
-        throw new Error(JSON.stringify({ "status": "error", "details": errMsg }));
+        throw new Error(JSON.stringify({ "status": "error", "reason": ABORT_REASON.SERVICENOW_ERROR, "details": errMsg }));
       }
 
       throw new Error("400");
@@ -30964,7 +31018,7 @@ async function doFetch({
           if ((+new Date() - changeCreationStartTime) > (changeCreationTimeOut * 1000)) {
               if (abortOnChangeCreationFailure) {
                 let errMsg = `Timeout after ${changeCreationTimeOut} seconds.Workflow execution is aborted since abortOnChangeCreationFailure flag is true`;
-                throw new Error(JSON.stringify({ "status": "error", "details": errMsg }));
+                throw new Error(JSON.stringify({ "status": "error", "reason": ABORT_REASON.TIMEOUT, "details": errMsg }));
               }
               else { 
                 console.error('\n    \x1b[38;5;214m Timeout occured after '+changeCreationTimeOut+' seconds but pipeline will coninue since abortOnChangeCreationFailure flag is false \x1b[38;5;214m');
@@ -30991,7 +31045,7 @@ async function doFetch({
               }
               throw new Error(JSON.stringify({ "statusCode": "201", "details": currChangeDetails }));
           } else if ((changeState == "failed") || (changeState == "error")) {
-              throw new Error(JSON.stringify({ "status": "error", "details": currChangeDetails.details }));
+              throw new Error(JSON.stringify({ "status": "error", "reason": ABORT_REASON.SERVICENOW_ERROR, "details": currChangeDetails.details }));
           } else if (changeState == "rejected" || changeState == "canceled_by_user") {
               if (isChangeDetailsChanged(prevPollChangeDetails, currChangeDetails)) {
                 console.log('\n \x1b[1m\x1b[32m' + JSON.stringify(currChangeDetails) + '\x1b[0m\x1b[0m');
@@ -31034,6 +31088,7 @@ module.exports = { doFetch };
 
 const core = __nccwpck_require__(7484);
 const { doFetch } = __nccwpck_require__(1597);
+const { ABORT_REASON, createTaggedError } = __nccwpck_require__(756);
 
 async function tryFetch({
   start = +new Date(),
@@ -31068,27 +31123,27 @@ async function tryFetch({
         });
     } catch (error) {
         if (error.message == "500") {
-          throw new Error(`Internal server error. An unexpected error occurred while processing the request.`);
+          throw createTaggedError(`Internal server error. An unexpected error occurred while processing the request.`, ABORT_REASON.SERVICENOW_ERROR);
         }
 
         if (error.message == "400") {
-          throw new Error(`Bad Request. Missing inputs to process the request.`);
+          throw createTaggedError(`Bad Request. Missing inputs to process the request.`, ABORT_REASON.SERVICENOW_ERROR);
         }
 
         if (error.message == "401") {
-          throw new Error(`The user credentials are incorrect.`);
+          throw createTaggedError(`The user credentials are incorrect.`, ABORT_REASON.SERVICENOW_ERROR);
         }
 
         if (error.message == "403") {
-          throw new Error(`Forbidden. The user does not have the role to process the request.`);
+          throw createTaggedError(`Forbidden. The user does not have the role to process the request.`, ABORT_REASON.SERVICENOW_ERROR);
         }
 
         if (error.message == "404") {
-          throw new Error(`Not found. The requested item was not found.`);
+          throw createTaggedError(`Not found. The requested item was not found.`, ABORT_REASON.SERVICENOW_ERROR);
         }
 
         if (error.message == "202") {
-          throw new Error("****Change has been created but the change is either rejected or cancelled.");
+          throw createTaggedError("****Change has been created but the change is either rejected or cancelled.", ABORT_REASON.SERVICENOW_ERROR);
         }
 
         if (error.message == "ChangeCreationFailure_DontFailTheStep") {
@@ -31101,8 +31156,10 @@ async function tryFetch({
           if (errorObject && errorObject.statusCode == "201") {
              prevPollChangeDetails = errorObject.details;
           }else if(errorObject && errorObject.status == "error"){
-            //throws error incase of status is 'error'
-             throw new Error(errorObject.details);
+            //throws error incase of status is 'error'. reason is carried over
+            //from do-fetch.js so a changeCreationTimeOut abort is still
+            //reported as ABORT_REASON.TIMEOUT once it reaches main.js.
+             throw createTaggedError(errorObject.details, errorObject.reason || ABORT_REASON.SERVICENOW_ERROR);
           }
         }
 
@@ -31114,7 +31171,7 @@ async function tryFetch({
              console.error('\n    \x1b[38;5;214m Timeout occured after '+timeout+' seconds but pipeline will coninue since abortOnChangeStepTimeout flag is false \x1b[38;5;214m');
              return;
           }
-             throw new Error(`Timeout after ${timeout} seconds.Workflow execution is aborted since abortOnChangeStepTimeout flag is true`);
+             throw createTaggedError(`Timeout after ${timeout} seconds.Workflow execution is aborted since abortOnChangeStepTimeout flag is true`, ABORT_REASON.TIMEOUT);
         }
 
 
@@ -37856,6 +37913,7 @@ const core = __nccwpck_require__(7484);
 const axios = __nccwpck_require__(7269);
 const { createChange } = __nccwpck_require__(18);
 const { tryFetch } = __nccwpck_require__(9817);
+const { ABORT_REASON } = __nccwpck_require__(756);
 
 const main = async() => {
   try {
@@ -37899,6 +37957,7 @@ const main = async() => {
     } catch (err) {
       if (abortOnChangeCreationFailure) {
         status = false;
+        core.setOutput('abort-reason', err.reason || ABORT_REASON.SERVICENOW_ERROR);
         core.setFailed(err.message);
       }
       else { 
@@ -37959,6 +38018,7 @@ const main = async() => {
 
     }
   } catch (error) {
+    core.setOutput('abort-reason', error.reason || ABORT_REASON.SERVICENOW_ERROR);
     core.setFailed(error.message);
   }
 }

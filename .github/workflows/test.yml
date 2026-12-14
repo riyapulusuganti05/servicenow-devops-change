@@ -2,8 +2,10 @@ name: Test
 
 
 on:
+  pull_request:
+    branches: [ main, dev ]
   workflow_dispatch:
-    
+
 
 jobs:
 
@@ -26,11 +28,22 @@ jobs:
     - name: Compile
       run: npm run build
 
-    
+    - name: Verify dist is in sync with src
+      run: |
+        if [[ -n $(git status --porcelain dist/) ]]; then
+          echo "::error::dist/index.js is out of date. Run 'npm run build' and commit the result."
+          git diff --stat dist/
+          exit 1
+        fi
+        echo "dist/index.js matches src/"
+
+
   changeApproval:
     name: ServiceNow Change Approval
     needs: build
     runs-on: ubuntu-latest
+    # Needs instance secrets, so it stays out of pull request runs.
+    if: github.event_name != 'pull_request'
 
     steps:     
       - name: ServiceNow Change Approval
