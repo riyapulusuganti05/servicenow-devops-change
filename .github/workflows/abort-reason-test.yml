@@ -1,0 +1,57 @@
+# Exercises the `abort-reason` output on failing runs. Needs no secrets: every
+# job is expected to go red, and the last step of each prints the output.
+
+name: Abort Reason Test
+
+on:
+  push:
+    branches: [ fix/pr70-proxy-merge ]
+  workflow_dispatch:
+
+jobs:
+
+  malformedInput:
+    name: servicenow-error - malformed change-request
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ServiceNow Change Approval
+        uses: ./
+        id: create
+        with:
+          devops-integration-user-name: user
+          devops-integration-user-password: password
+          instance-url: https://example.service-now.com
+          tool-id: tool
+          context-github: ${{ toJSON(github) }}
+          job-name: 'ServiceNow Change Approval'
+          change-request: '{bad json'
+
+      - name: Show abort-reason
+        if: always()
+        run: echo "abort-reason=${{ steps.create.outputs.abort-reason }}"
+
+  invalidInstance:
+    name: servicenow-error - unreachable instance
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ServiceNow Change Approval
+        uses: ./
+        id: create
+        with:
+          devops-integration-user-name: user
+          devops-integration-user-password: password
+          instance-url: https://nonexistent-instance.invalid
+          tool-id: tool
+          context-github: ${{ toJSON(github) }}
+          job-name: 'ServiceNow Change Approval'
+          change-request: '{"attributes":{"short_description":"abort-reason test"}}'
+
+      - name: Show abort-reason
+        if: always()
+        run: echo "abort-reason=${{ steps.create.outputs.abort-reason }}"
